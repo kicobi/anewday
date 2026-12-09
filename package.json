@@ -24,7 +24,6 @@
     "audit:dependencies": "node ./scripts/audit-dependencies.js"
   },
   "dependencies": {
-    "@tailwindplus/elements": "^1.0.14",
     "svelte": "^5.57.1"
   },
   "devDependencies": {
