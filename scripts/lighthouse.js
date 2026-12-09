@@ -145,6 +145,7 @@ async function main() {
     '--quiet',
     '--output=json',
     '--output-path=./.lighthouse.report.json',
+    '--save-assets',
   ]);
 
   const code = await exitCodeOf(lighthouse);
