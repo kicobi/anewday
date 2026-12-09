@@ -24,7 +24,7 @@
     "audit:dependencies": "node ./scripts/audit-dependencies.js"
   },
   "dependencies": {
-    "svelte": "^5.57.1"
+    "svelte": "^5.60.2"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.0",
