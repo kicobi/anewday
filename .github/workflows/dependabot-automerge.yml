@@ -1,53 +1,118 @@
 name: Dependabot auto-merge
 
 on:
-  pull_request_target:
-    branches: [main]
-    types: [opened, reopened, synchronize, ready_for_review]
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
 
 permissions: {}
 
 concurrency:
-  group: dependabot-automerge-${{ github.event.pull_request.number }}
+  group: dependabot-automerge-${{ github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.id }}
   cancel-in-progress: true
 
 jobs:
   enable-auto-merge:
     if: >-
       github.repository == 'kicobi/anewday' &&
-      github.event.pull_request.user.login == 'dependabot[bot]' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      !github.event.pull_request.draft
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: write
       pull-requests: write
     steps:
-      # This privileged workflow only reads verified metadata. Never check out
-      # or execute code from the pull request with pull_request_target.
-      - name: Read verified Dependabot metadata
-        id: metadata
-        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+      # workflow_run uses the workflow on main. Never check out PR code, restore
+      # its caches, or download its artifacts in this privileged workflow.
+      - name: Verify the tested pull request
+        id: pr
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const run = context.payload.workflow_run;
+            const repository = `${context.repo.owner}/${context.repo.repo}`;
+            if (repository !== 'kicobi/anewday' ||
+                run.path !== '.github/workflows/ci.yml' ||
+                run.event !== 'pull_request' || run.conclusion !== 'success' ||
+                run.head_repository?.full_name !== repository ||
+                run.pull_requests.length !== 1) {
+              core.info('No eligible CI pull request.');
+              return;
+            }
+            const { data: pr } = await github.rest.pulls.get({
+              ...context.repo, pull_number: run.pull_requests[0].number,
+            });
+            if (pr.state !== 'open' || pr.draft ||
+                pr.user.login !== 'dependabot[bot]' ||
+                pr.base.ref !== 'main' || pr.base.repo.full_name !== repository ||
+                pr.head.repo?.full_name !== repository ||
+                pr.head.sha !== run.head_sha) {
+              core.info('PR is ineligible or its head has changed since CI.');
+              return;
+            }
+            const commits = await github.paginate(github.rest.pulls.listCommits, {
+              ...context.repo, pull_number: pr.number, per_page: 100,
+            });
+            if (commits.length === 0 || !commits.every(commit =>
+              commit.author?.login === 'dependabot[bot]' &&
+              commit.commit.verification?.verified === true
+            ) || commits.at(-1).sha !== run.head_sha) {
+              core.info('Every commit must be verified and authored by Dependabot.');
+              return;
+            }
+            // Save API data, never a PR-supplied artifact or executable code.
+            require('node:fs').writeFileSync(`${process.env.RUNNER_TEMP}/dependabot-event.json`,
+              JSON.stringify({ ...context.payload, pull_request: pr }));
+            core.setOutput('number', pr.number);
+            core.setOutput('head-sha', pr.head.sha);
+
+      # Only check out this trusted action's pinned source, never the PR branch.
+      - name: Get the pinned metadata action
+        if: steps.pr.outputs.number != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: dependabot/fetch-metadata
+          ref: 25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+          path: .dependabot-metadata
+          persist-credentials: false
+
+      - name: Set up the metadata action runtime
+        if: steps.pr.outputs.number != ''
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: '24'
+
+      - name: Read verified Dependabot metadata
+        if: steps.pr.outputs.number != ''
+        id: metadata
+        env:
+          INPUT_GITHUB-TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_SKIP-COMMIT-VERIFICATION: 'false'
+          INPUT_SKIP-VERIFICATION: 'false'
+        # fetch-metadata expects pull_request data. Set its event path in this
+        # process only: the runner rewrites its default event file between steps.
+        run: |
+          GITHUB_EVENT_PATH="$RUNNER_TEMP/dependabot-event.json" node .dependabot-metadata/dist/index.js
 
       # The action reports the highest semver change in grouped updates.
       # Security fixes qualify under the same patch/minor policy.
       - name: Enable auto-merge for npm patch and minor updates
         if: >-
+          steps.pr.outputs.number != '' &&
           steps.metadata.outputs.package-ecosystem == 'npm_and_yarn' &&
           (steps.metadata.outputs.update-type == 'version-update:semver-patch' ||
            steps.metadata.outputs.update-type == 'version-update:semver-minor')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          PR_HEAD_SHA: ${{ steps.pr.outputs.head-sha }}
           UPDATES: ${{ steps.metadata.outputs.updated-dependencies-json }}
         # GitHub enforces main's required checks and up-to-date branch rule.
         run: |
           # Reject a group if any dependency has missing or unsupported metadata.
-          if ! jq -e 'length > 0 and all(.[];
+          if ! jq -e 'type == "array" and length > 0 and all(.[];
             .packageEcosystem == "npm_and_yarn" and
             (.updateType == "version-update:semver-patch" or
              .updateType == "version-update:semver-minor")
@@ -55,4 +120,4 @@ jobs:
             echo "This update requires manual review."
             exit 0
           fi
-          gh pr merge "$PR_URL" --auto --squash --match-head-commit "$PR_HEAD_SHA"
+          gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --auto --squash --match-head-commit "$PR_HEAD_SHA"

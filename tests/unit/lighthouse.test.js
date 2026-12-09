@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { assertLighthouseReport } from '../../scripts/lighthouse-assertions.js';
+import {
+  assertLighthouseReport,
+  assertLighthouseReports,
+} from '../../scripts/lighthouse-assertions.js';
 
 const budgets = [
   {
@@ -45,5 +48,42 @@ describe('Lighthouse release assertions', () => {
         budgets
       )
     ).toThrow('Navigation failed');
+  });
+});
+
+describe('Lighthouse repeated measurements', () => {
+  function reports(scores) {
+    return scores.map((score) => {
+      const result = report();
+      result.categories.performance.score = score;
+      return result;
+    });
+  }
+  it('uses the median without changing input order', () => {
+    const runs = reports([0.96, 0.8, 1, 0.95, 0.9]);
+    expect(assertLighthouseReports(runs, budgets)).toBe(runs[3]);
+    expect(runs.map((run) => run.categories.performance.score)).toEqual([0.96, 0.8, 1, 0.95, 0.9]);
+  });
+  it('does not accept a fast outlier when the median fails', () => {
+    expect(() => assertLighthouseReports(reports([1, 0.94, 0.93, 0.92, 0.91]), budgets)).toThrow(
+      'performance'
+    );
+  });
+  it('enforces quality and resource gates even on a discarded timing outlier', () => {
+    const runs = reports([0.8, 1, 1, 1, 1]);
+    runs[0].categories.accessibility.score = 0.99;
+    expect(() => assertLighthouseReports(runs, budgets)).toThrow('accessibility');
+    runs[0].categories.accessibility.score = 1;
+    runs[0].audits['resource-summary'].details.items[0].transferSize++;
+    expect(() => assertLighthouseReports(runs, budgets)).toThrow('transferSize');
+  });
+  it.each([undefined, null, NaN, -1, 1.1])('rejects invalid scores (%s) in any sample', (score) => {
+    expect(() => assertLighthouseReports(reports([score, 1, 1, 1, 1]), budgets)).toThrow('score');
+  });
+  it('requires all five measurements and rejects navigation errors', () => {
+    expect(() => assertLighthouseReports(reports([1, 1, 1, 1]), budgets)).toThrow('Expected 5');
+    const runs = reports([1, 1, 1, 1, 1]);
+    runs[4].runtimeError = { message: 'Navigation failed' };
+    expect(() => assertLighthouseReports(runs, budgets)).toThrow('Navigation failed');
   });
 });
