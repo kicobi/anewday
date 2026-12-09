@@ -50,6 +50,9 @@ Additional local testing tips live in `docs/local-testing.md`.
 - Unit: `npm run test:unit` • E2E & a11y: `npm run test:e2e`
 - Run targeted audits with `npm run test:a11y` and DST resilience via `npx playwright test tests/e2e/reset-dst.spec.ts`.
 - Budgets/perf gate: `npm run check:budgets` (builds then runs Lighthouse CI with `budgets.json`).
+
+Lighthouse runs five sequential measurements with fresh browser profiles and requires a median performance score of at least 0.95. Every measurement must score 1.00 for accessibility, best practices and SEO, and pass the resource budgets. This follows [Lighthouse's guidance on measurement variability](https://github.com/GoogleChrome/lighthouse/blob/main/docs/variability.md#run-lighthouse-multiple-times). CI retains each report and execution trace; `.lighthouse.report.json` contains the passing median report.
+
 - Lint/type-check: `npm run lint` • Formatting: `npm run format` / `npm run format:fix`
 
 ## Performance & PWA

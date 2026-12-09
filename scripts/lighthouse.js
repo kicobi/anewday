@@ -11,11 +11,11 @@
 // clash fails loudly rather than drifting, and the server is torn down on every
 // exit path.
 import { spawn } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile, rm } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { previewPort } from './preview-port.js';
 import { createPreviewReadyMatcher } from './preview-readiness.js';
-import { assertLighthouseReport } from './lighthouse-assertions.js';
+import { assertLighthouseReports, LIGHTHOUSE_RUN_COUNT } from './lighthouse-assertions.js';
 
 const port = previewPort();
 const url = `http://127.0.0.1:${port}`;
@@ -138,22 +138,35 @@ async function main() {
   const lighthouseCli = fileURLToPath(
     new URL('../node_modules/lighthouse/cli/index.js', import.meta.url)
   );
-  const lighthouse = run(process.execPath, [
-    lighthouseCli,
-    url,
-    '--chrome-flags=--headless=new',
-    '--quiet',
-    '--output=json',
-    '--output-path=./.lighthouse.report.json',
-    '--save-assets',
-  ]);
-
-  const code = await exitCodeOf(lighthouse);
-  if (code !== 0) return code;
-
-  const report = JSON.parse(await readFile('./.lighthouse.report.json', 'utf8'));
+  await rm('./.lighthouse.report.json', { force: true });
+  const reports = [];
+  // Sequential CLI processes use fresh browser profiles and preserve every
+  // measurement. Never retry until green or reuse a previous navigation's cache.
+  for (let index = 1; index <= LIGHTHOUSE_RUN_COUNT; index++) {
+    const path = `./.lighthouse.report-run-${index}.json`;
+    await rm(path, { force: true });
+    const lighthouse = run(process.execPath, [
+      lighthouseCli,
+      url,
+      '--chrome-flags=--headless=new',
+      '--quiet',
+      '--output=json',
+      `--output-path=${path}`,
+      '--save-assets',
+    ]);
+    const code = await exitCodeOf(lighthouse);
+    if (code !== 0) return code;
+    const report = JSON.parse(await readFile(path, 'utf8'));
+    reports.push(report);
+    console.log(
+      `Lighthouse run ${index}: performance ${report.categories?.performance?.score}, ` +
+        `TBT ${report.audits?.['total-blocking-time']?.numericValue}ms`
+    );
+  }
   const budgets = JSON.parse(await readFile('./budgets.json', 'utf8'));
-  assertLighthouseReport(report, budgets);
+  const median = assertLighthouseReports(reports, budgets);
+  await writeFile('./.lighthouse.report.json', JSON.stringify(median));
+  console.log(`Median Lighthouse performance: ${median.categories.performance.score}`);
   console.log('Lighthouse category and resource budget assertions passed.');
   return 0;
 }
